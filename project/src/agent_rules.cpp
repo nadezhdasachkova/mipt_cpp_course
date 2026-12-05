@@ -33,6 +33,7 @@ std::unique_ptr<MatchRule> MakeScriptHostFromTemp() {
     rule->AddCondition(std::move(all));
     rule->AddAction("kill_process");
     rule->AddAction("quarantine_source");
+    rule->AddAction("delete_dropped");
     return rule;
 }
 std::unique_ptr<MatchRule> MakeLolbinDownload() {
@@ -82,7 +83,7 @@ std::unique_ptr<MatchRule> MakeAutostartWrite() {
     paths->Add(std::make_unique<FieldContains>("to", "/start menu/programs/startup/"));
     all->Add(std::move(paths));
     rule->AddCondition(std::move(all));
-    rule->AddAction("quarantine_file");
+    rule->AddAction("delete_evidence");
     return rule;
 }
 std::unique_ptr<MatchRule> MakeRansomExtension() {
@@ -94,7 +95,8 @@ std::unique_ptr<MatchRule> MakeRansomExtension() {
     paths->Add(std::make_unique<FieldEndsWith>("to", ".locked"));
     all->Add(std::move(paths));
     rule->AddCondition(std::move(all));
-    rule->AddAction("quarantine_file");
+    rule->AddAction("kill_process");
+    rule->AddAction("quarantine_image");
     return rule;
 }
 std::unique_ptr<SequenceRule> MakeScriptHostBeacon() {
@@ -150,18 +152,17 @@ std::unique_ptr<SequenceRule> MakeShellSpawnsScriptHost(const EntityModel* model
     return rule;
 }
 std::unique_ptr<LambdaRule> MakeSpawnedFromDroppedFile(const EntityModel* model) {
-    auto rule = MakeRule<LambdaRule>(
-        "spawned_from_dropped_file", Severity::kHigh,
-        [model](const Event& event) {
+    auto rule = MakeRule<LambdaRule>("spawned_from_dropped_file", Severity::kHigh,[model](const Event& event) {
             if (event.event_type() != EventType::kProcessStart) return false;
             const FileRecord* source = model->FindSpawnSource(event.pid());
-            return source != nullptr && !source->writer_pid.empty() && source->writer_pid != event.pid();
+            return source != nullptr && source->writer_pid != event.pid();
         });
     rule->AddAction("kill_process");
-    rule->AddAction("quarantine_file");
+    rule->AddAction("quarantine_source");
+    rule->AddAction("delete_dropped");
     return rule;
 }
-}  // namespace
+}  
 RuleEngine BuildAgentRules(const EntityModel* model) {
     RuleEngine engine;
     engine.AddRule(MakeScriptHostFromTemp());
