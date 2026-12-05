@@ -32,7 +32,13 @@ void FileSink::operator()(const Detection& detection) {
 void CountingSink::operator()(const Detection& detection) const {
     if(counter_) {
         ++counter_->total;
-        counter_->seen.push_back(detection);
+        SeenAlert alert;
+        alert.rule = detection.rule;
+        alert.severity = detection.severity;
+        alert.ts = detection.ts;
+        alert.pid = detection.pid;
+        alert.actions = detection.actions;
+        counter_->seen.push_back(std::move(alert));
     }
 }
 
@@ -60,24 +66,18 @@ void DedupSink::operator()(const Detection& detection) {
         }
         return;
     }
+    const DedupKey key{detection.rule, detection.pid};
     const uint64_t now = detection.ts.ms;
-    for (auto& seen : seen_) {
-        if (seen.rule == detection.rule && seen.pid == detection.pid) {
-            if (now >= seen.first_ts && now - seen.first_ts <= period_ms_) {
-                if (suppressed_) {
-                    ++(*suppressed_);
-                }
-                return;
-            } else {
-                seen.first_ts = now;
-                if (inner_) {
-                    inner_(detection);
-                }
-                return;
+    auto it = first_seen_.find(key);
+    if (it != first_seen_.end()) {
+        if (now >= it->second && now - it->second <= period_ms_) {
+            if (suppressed_) {
+                ++(*suppressed_);
             }
+            return;
         }
     }
-    seen_.push_back({detection.rule, detection.pid, now});
+    first_seen_[key] = now;
     if (inner_) {
         inner_(detection);
     }

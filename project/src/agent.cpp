@@ -15,6 +15,13 @@ Agent::Agent(bool quiet, uint64_t dedup_period_ms)
     engine_ = BuildAgentRules(&model_);
     engine_.SetModel(&model_);
 }
+void Agent::EnableResponse(OsHandle* os, bool dry_run, const std::string& quarantine_dir) {
+    planner_ = std::make_unique<ResponsePlanner>(&model_, quarantine_dir);
+    responder_ = std::make_unique<Responder>(os, dry_run);
+    engine_.Subscribe([this](const Detection& detection) {
+        if (responder_) responder_->Execute(planner_->Plan(detection));
+    });
+}
 void Agent::Subscribe(AlertSink sink) {
     FanOutSink all;
     all.Add([this](const Detection&) { PrintContextOnce(); });
@@ -50,12 +57,14 @@ void Agent::HandleEvent(const Event& event) {
 
     model_.Observe(event);
     context_printed_ = false;
-
+    if (responder_ && responder_->Recognize(event)) {
+        window_.PushBack(WindowEntry{event.ts(), event.type(), event.pid()});
+        return;
+    }
     std::vector<const IRule*> fired;
     engine_.ProcessEvent(event, &fired);
     detections_ += fired.size();
-
-    window_.PushBack({event.ts(), event.type(), event.pid()});
+    window_.PushBack(WindowEntry{event.ts(), event.type(), event.pid()});
 }
 void Agent::OnSkipped() { ++skipped_; }
 void Agent::OnBroken() {
@@ -75,6 +84,9 @@ void Agent::PrintSummary() const {
     std::print("[STAT] подавлено дубликатов {} (срок {} мс)\n", suppressed_, dedup_period_ms_);
     std::print("[STAT] в модели процессов {}, файлов {}\n", model_.process_count(), model_.file_count());
     std::print("правила, детектов:\n");
+    if (responder_) {
+        std::print("[STAT] своих событий {}\n", responder_->stats().own_events);
+    }
     for (std::size_t i = 0; i < engine_.size(); ++i) {
         std::print("  {}  {}\n", engine_.rule(i).id(), engine_.rule(i).hits());
     }

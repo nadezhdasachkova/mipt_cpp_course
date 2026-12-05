@@ -32,6 +32,7 @@ std::unique_ptr<MatchRule> MakeScriptHostFromTemp() {
     all->Add(MakeTempCmdlineCondition());
     rule->AddCondition(std::move(all));
     rule->AddAction("kill_process");
+    rule->AddAction("quarantine_source");
     return rule;
 }
 std::unique_ptr<MatchRule> MakeLolbinDownload() {
@@ -123,7 +124,7 @@ std::unique_ptr<ThresholdRule<128>> MakeRansomwareMassWrite() {
                                 FieldContains("to", "\\desktop\\"),
                                 FieldContains("to", "/desktop/")))));
     rule->AddAction("kill_process");
-    rule->AddAction("quarantine_file");
+    rule->AddAction("quarantine_image");
     return rule;
 }
 std::unique_ptr<SequenceRule> MakeShellSpawnsScriptHost(const EntityModel* model) {

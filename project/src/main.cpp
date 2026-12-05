@@ -5,7 +5,7 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
-
+#include "copy_stats.h"
 #include "agent.h"
 #include "alert_sink.h"
 #include "edr_handle.h"
@@ -14,9 +14,12 @@
 #include "sources.h"
 
 using namespace nano_edr;
+
 struct Options {
     bool quiet = false;
     bool use_file = false;
+    bool dry_run = false;  
+    bool copies = false;    
     std::string path;
     std::string out;
 };
@@ -29,6 +32,10 @@ int main(int argc, char** argv) {
                 opts.quiet = true;
             } else if (arg == "--file") {
                 opts.use_file = true;
+            } else if (arg == "--dry-run") {
+                opts.dry_run = true;
+            } else if (arg == "--copies") {
+                opts.copies = true;
             } else if (arg == "--out") {
                 if (i + 1 >= argc) {
                     std::print(stderr, "нужно имя файла после --out\n");
@@ -41,13 +48,16 @@ int main(int argc, char** argv) {
             } else if (!opts.path.empty()) {
                 std::print(stderr, "путь указан дважды: {}\n", arg);
                 return 2;
-            } else
+            } else {
                 opts.path = arg;
+            }
         }
+
         if (opts.path.empty()) {
-            std::print(stderr, "использование: nano-edr [--quiet] [--file] [--out <файл>] <сценарий>\n");
+            std::print(stderr, "использование: nano-edr [--quiet] [--file] [--dry-run] [--copies] [--out <файл>] <сценарий>\n");
             return 2;
         }
+
         EdrHandle edr(opts.path);
         const std::string text = edr.Config("dedup_period_ms", "10000");
         uint64_t dedup_period_ms = 0;
@@ -55,6 +65,14 @@ int main(int argc, char** argv) {
             std::print(stderr, "[WARN] dedup_period_ms не разбирается: {}\n", text);
             dedup_period_ms = 10000;
         }
+
+        std::unique_ptr<IEventSource> source;
+        if (opts.use_file) {
+            source = std::make_unique<FileSource>(opts.path);
+        } else {
+            source = std::make_unique<OsSource>(opts.path);
+        }
+
         Agent agent(opts.quiet, dedup_period_ms);
         FanOutSink targets;
         targets.Add(ConsoleSink());
@@ -63,18 +81,19 @@ int main(int argc, char** argv) {
         }
         targets.Add(EdrSink(&edr));
         agent.Subscribe(std::move(targets));
-        std::unique_ptr<IEventSource> source;
-        if (opts.use_file) {
-            source = std::make_unique<FileSource>(opts.path);
-        } else {
-            source = std::make_unique<OsSource>(opts.path);
-        }
+        agent.EnableResponse(source->os(), opts.dry_run, edr.Config("quarantine_dir", "C:\\quarantine"));
         source->Run(&agent);
-
         if (edr.Flush() != EDR_OK) {
             std::print(stderr, "[WARN] детекты не отправлены\n");
         }
         agent.PrintSummary();
+        if (opts.copies) {
+            auto& stats = copy_stats();
+            std::print("[COPY] строк события скопировано {}, перемещено {}\n", stats.event_strings_copied, stats.event_strings_moved);
+            std::print("[COPY] записей WindowEntry скопировано {}, перемещено {}\n", stats.window_copied, stats.window_moved);
+            std::print("[COPY] событий скопировано в детекты {}\n", stats.evidence_copied);
+            std::print("[COPY] копий всего {}\n", stats.total());
+        }
         return 0;
     } catch (const std::exception& e) {
         std::print(stderr, "ошибка: {}\n", e.what());

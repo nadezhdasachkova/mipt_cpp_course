@@ -1,4 +1,7 @@
 #include "rule.h"
+#include <algorithm>
+#include <ranges>
+#include <vector>
 
 namespace nano_edr {
 RuleBase::RuleBase(const std::string& id, Severity severity)
@@ -13,16 +16,18 @@ void MatchRule::AddCondition(std::unique_ptr<ICondition> condition) {
     conditions_.push_back(std::move(condition));
 }
 bool MatchRule::Check(const Event& event) {
-    for (const auto& cond : conditions_) {
-        if (!cond->Matches(event)) return false;
+    bool all_match = std::ranges::all_of(conditions_, [&event](const auto& cond) {
+        return cond->Matches(event);
+    });
+    if (all_match) {
+        CountHit();
     }
-    CountHit();
-    return true;
+    return all_match;
 }
 SequenceRule::SequenceRule(const std::string& id, Severity severity, uint64_t window_ms)
     : RuleBase(id, severity), window_ms_(window_ms) {}
-void SequenceRule::SetFirst(std::unique_ptr<ICondition> cond) { first_ = std::move(cond); }
-void SequenceRule::SetSecond(std::unique_ptr<ICondition> cond) { second_ = std::move(cond); }
+void SequenceRule::SetFirst(std::unique_ptr<ICondition> condition) { first_ = std::move(condition); }
+void SequenceRule::SetSecond(std::unique_ptr<ICondition> condition) { second_ = std::move(condition); }
 bool SequenceRule::Linked(const Pending& first, const Event& second) const {
     if (child_of_prev_) {
         if (!model_) {
@@ -38,21 +43,18 @@ bool SequenceRule::Linked(const Pending& first, const Event& second) const {
 }
 bool SequenceRule::Check(const Event& event) {
     if (!first_ || !second_) return false;
-    uint64_t now = event.ts().ms;
-    for (auto it = pending_.begin(); it != pending_.end();) {
-        if (now > it->ts_ms && now - it->ts_ms > window_ms_) {
-            it = pending_.erase(it);
-        } else {
-            ++it;
-        }
-    }
+    const uint64_t now = event.ts().ms;
+    std::erase_if(pending_, [now, this](const Pending& p) {
+        return now > p.ts_ms && (now - p.ts_ms) > window_ms_;
+    });
     if (second_->Matches(event)) {
-        for (auto it = pending_.begin(); it != pending_.end(); ++it) {
-            if (Linked(*it, event)) {
-                pending_.erase(it);
-                CountHit();
-                return true;
-            }
+        auto it = std::ranges::find_if(pending_, [this, &event](const Pending& p) {
+            return Linked(p, event);
+        });
+        if (it != pending_.end()) {
+            pending_.erase(it);
+            CountHit();
+            return true;
         }
     }
     if (first_->Matches(event)) {
