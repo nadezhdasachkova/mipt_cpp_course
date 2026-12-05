@@ -63,7 +63,7 @@ ResponsePlan ResponsePlanner::Plan(const Detection& detection) const {
                         Action a;
                         a.kind = ActionKind::kDeleteFile;
                         a.path = file;
-                        a.reason = detection.rule + ", сброшенный файл";
+                        a.reason = detection.rule + ", принесён " + p_pid;
                         plan.Add(std::move(a));
                     }
                 }
@@ -99,20 +99,21 @@ ResponsePlan ResponsePlanner::Plan(const Detection& detection) const {
 Responder::Responder(OsHandle* os, bool dry_run) : os_(os), dry_run_(dry_run) {}
 void Responder::Execute(const ResponsePlan& plan) {
     for (const Action& action : plan.actions()) {
-        if (done_.contains(action.target())) { 
-        ++stats_.skipped_repeat;
-        continue;
-        }
-        if (dry_run_) {
-            std::print("[PLAN] {}\n", ToString(action));
-            done_.insert(action.target());
+        ++stats_.planned;
+        if (done_.contains(action.target())) {
+            ++stats_.skipped_repeat;
             continue;
         }
-        if (os_ == nullptr) continue;
-        if (action.kind == ActionKind::kKillProcess) Kill(action);
-        else if (action.kind == ActionKind::kQuarantineFile) MoveToQuarantine(action);
-        else if (action.kind == ActionKind::kDeleteFile) Delete(action);
-        done_.insert(action.target()); 
+        done_.insert(action.target());
+        if (dry_run_ || os_ == nullptr) {
+            std::print("[PLAN] {}\n", ToString(action));
+            continue;
+        }
+        switch (action.kind) {
+            case ActionKind::kKillProcess:    Kill(action); break;
+            case ActionKind::kQuarantineFile: MoveToQuarantine(action); break;
+            case ActionKind::kDeleteFile:     Delete(action); break;
+        }
     }
 }
 }  // namespace nano_edr

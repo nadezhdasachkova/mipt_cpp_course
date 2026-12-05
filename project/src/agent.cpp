@@ -59,17 +59,14 @@ void Agent::HandleEvent(const Event& event) {
 
     model_.Observe(event);
     if (responder_ && responder_->Recognize(event)) {
-        window_.PushBack({event.ts(), event.type(), event.pid()});
-        return; 
-    }
-    context_printed_ = false;
-    if (responder_ && responder_->Recognize(event)) {
         window_.PushBack(WindowEntry{event.ts(), event.type(), event.pid()});
         return;
     }
+    context_printed_ = false;
     std::vector<const IRule*> fired;
     engine_.ProcessEvent(event, &fired);
     detections_ += fired.size();
+    window_.PushBack(WindowEntry{event.ts(), event.type(), event.pid()});
     window_.PushBack(WindowEntry{event.ts(), event.type(), event.pid()});
 }
 void Agent::OnSkipped() { ++skipped_; }
@@ -84,24 +81,22 @@ void Agent::PrintSummary() const {
     for (const auto& [type, count] : counts_by_type_) {
         std::print(" {}: {}\n", type, count);
     }
-    if (responder_) {
-        const auto& s = responder_->stats();
-        std::print("[STAT] действий запланировано {}, повторов отброшено {}\n", s.planned, s.skipped_repeat);
-        std::print("[STAT] завершено процессов {}, изолировано файлов {}, удалено файлов {}\n", s.killed, s.quarantined, s.deleted);
-        if (s.own_events > 0)
-        std::print("[STAT] своих событий {}\n", s.own_events);
-    }
     std::print("детектов: {}\n", detections_);
     std::print("пропущено: {}\n", skipped_);
     std::print("битых: {}\n", broken_);
     std::print("[STAT] подавлено дубликатов {} (срок {} мс)\n", suppressed_, dedup_period_ms_);
+    if (responder_) {
+        const auto& s = responder_->stats();
+        std::print("[STAT] действий запланировано {}, повторов отброшено {}\n", s.planned, s.skipped_repeat);
+        std::print("[STAT] завершено процессов {}, изолировано файлов {}, удалено файлов {}\n", s.killed, s.quarantined, s.deleted);
+        if (s.own_events > 0) {
+            std::print("[STAT] своих событий {}\n", s.own_events);
+        }
+    }
     std::print("[STAT] в модели процессов {}, файлов {}\n", model_.process_count(), model_.file_count());
     std::print("правила, детектов:\n");
-    if (responder_) {
-        std::print("[STAT] своих событий {}\n", responder_->stats().own_events);
-    }
     for (std::size_t i = 0; i < engine_.size(); ++i) {
         std::print("  {}  {}\n", engine_.rule(i).id(), engine_.rule(i).hits());
     }
-}
+}  
 }  // namespace nano_edr
