@@ -16,6 +16,7 @@
 
 #include "entity_model.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <format>
 #include <string>
@@ -89,12 +90,7 @@ std::string FileName(const std::string& path) {
 }
 
 bool Contains(const std::vector<std::string>& list, const std::string& value) {
-    for (std::size_t i = 0; i < list.size(); ++i) {
-        if (list[i] == value) {
-            return true;
-        }
-    }
-    return false;
+    return std::ranges::find(list, value) != list.end();
 }
 
 }  // namespace
@@ -102,73 +98,18 @@ bool Contains(const std::vector<std::string>& list, const std::string& value) {
 // --- запись и вытеснение ---------------------------------------------------
 
 ProcessRecord* EntityModel::MutableProcess(const std::string& pid) {
-    for (std::size_t i = 0; i < processes_.size(); ++i) {
-        if (processes_[i].pid == pid) {
-            return &processes_[i];
-        }
-    }
-
-    // ЧТО ЗДЕСЬ СТОИТ ДОРОГО, И НАСКОЛЬКО
-    //
-    // Цикл выше. Он выполняется на КАЖДОМ событии, и длина его — число
-    // известных процессов. То же у MutableFile с файлами. Пока их десятки,
-    // это ничто; на потоке это главная статья расхода агента.
-    //
-    // Замерено на нагрузочном сценарии: два миллиона событий, к концу
-    // в модели 3868 процессов и 7975 файлов.
-    //
-    //   без модели                 22,7 с процессорного времени
-    //   с моделью                  85,1 с
-    //
-    // То есть модель стоит вчетверо больше всей остальной работы агента,
-    // и стоит она вот этим циклом. Отдельный замер обращения: линейный поиск
-    // по восьми тысячам путей — 8,5 мкс, словарь — 56 нс, разница
-    // в сто пятьдесят раз.
-    //
-    // Чинится это на занятии 4.1, и именно этот замер там и есть постановка
-    // задачи: не «словарь быстрее, всем известно», а «модель съедает
-    // восемьдесят процентов времени, вот на чём».
-    if (processes_.size() >= kMaxProcesses) {
-        // Вытесняется четверть самых старых — одним проходом, а не по одной
-        // записи на вставку: сдвиг вектора стоит линейно, и делать его
-        // на каждом новом процессе значит платить квадратично.
-        //
-        // Вытеснение по возрасту записи, а не по времени последнего обращения,
-        // и предел один на всех — это грубо. Настоящее вытеснение появится
-        // на занятии 4.1; здесь важно, что предел есть.
-        const std::size_t drop = kMaxProcesses / 4;
-        processes_.erase(
-            processes_.begin(),
-            processes_.begin() + static_cast<std::ptrdiff_t>(drop));
-    }
-
-    ProcessRecord record;
+    ProcessRecord& record = processes_[pid];
     record.pid = pid;
-    processes_.push_back(record);
-    return &processes_.back();
-}
-
+    return &record;
+    }
 FileRecord* EntityModel::MutableFile(const std::string& path) {
-    for (std::size_t i = 0; i < files_.size(); ++i) {
-        if (files_[i].path == path) {
-            return &files_[i];
-        }
-    }
-
-    if (files_.size() >= kMaxFiles) {
-        const std::size_t drop = kMaxFiles / 4;
-        files_.erase(files_.begin(),
-                     files_.begin() + static_cast<std::ptrdiff_t>(drop));
-    }
-
-    FileRecord record;
-    record.path = path;
-    files_.push_back(record);
-    return &files_.back();
+    FileRecord& record = files_[path];
+    record.path = path; 
+    return &record;
 }
 
 void EntityModel::NoteFileWrite(const Event& event, const std::string& path,
-                                bool created) {
+                                bool created, bool from_move) {
     if (path.empty()) {
         return;
     }
@@ -181,6 +122,7 @@ void EntityModel::NoteFileWrite(const Event& event, const std::string& path,
         // и первым событием была запись — создателем считается тот, кто
         // записал первым, и это ровно то, что модель может знать.
         file->creator_pid = event.pid();
+        file->from_move  = from_move;
     }
 }
 
@@ -236,7 +178,7 @@ void EntityModel::Observe(const Event& event) {
             if (!from.empty()) {
                 MutableFile(from)->deleted = true;
             }
-            NoteFileWrite(event, FieldOrEmpty(event, "to"), true);
+            NoteFileWrite(event, FieldOrEmpty(event, "to"), true, true);
             break;
         }
         case EventType::kNetConnect:
@@ -248,21 +190,13 @@ void EntityModel::Observe(const Event& event) {
 // --- точечный доступ -------------------------------------------------------
 
 const ProcessRecord* EntityModel::FindProcess(const std::string& pid) const {
-    for (std::size_t i = 0; i < processes_.size(); ++i) {
-        if (processes_[i].pid == pid) {
-            return &processes_[i];
-        }
-    }
-    return nullptr;
+    auto it = processes_.find(pid);
+    return it != processes_.end() ? &it->second : nullptr;
 }
 
 const FileRecord* EntityModel::FindFile(const std::string& path) const {
-    for (std::size_t i = 0; i < files_.size(); ++i) {
-        if (files_[i].path == path) {
-            return &files_[i];
-        }
-    }
-    return nullptr;
+    auto it = files_.find(path);
+    return it != files_.end() ? &it->second : nullptr;
 }
 
 // --- запросы по связям -----------------------------------------------------
@@ -299,30 +233,41 @@ std::vector<std::string> EntityModel::GetProcessTree(
     // те, чей родитель — текущий. Квадратично по числу процессов; на десятках
     // это ничто, а словарь «родитель -> дети» появится на 4.1.
     for (std::size_t i = 0; i < tree.size() && tree.size() < kMaxDepth; ++i) {
-        for (std::size_t j = 0; j < processes_.size(); ++j) {
-            if (processes_[j].ppid != tree[i]) {
-                continue;
-            }
-            if (!Contains(tree, processes_[j].pid)) {
-                tree.push_back(processes_[j].pid);
+        std::vector<const ProcessRecord*> children;
+        for (const auto& [child_pid, record] : processes_) {
+            if (record.ppid == tree[i] && !Contains(tree, child_pid)) {
+                children.push_back(&record);
             }
         }
+        std::ranges::sort(children, [](const ProcessRecord* a, const ProcessRecord* b) {
+            if (a->start.ms != b->start.ms) {
+                return a->start.ms < b->start.ms;
+            }
+            return a->pid < b->pid;
+        });
+        for (const ProcessRecord* child : children) {
+            tree.push_back(child->pid);
+        }
     }
-
     return tree;
 }
 
 std::vector<std::string> EntityModel::GetFilesCreatedBy(
-    const std::string& pid) const {
+    const std::string& pid, bool brought_only) const {
     std::vector<std::string> paths;
     if (pid.empty()) {
         return paths;
     }
-    for (std::size_t i = 0; i < files_.size(); ++i) {
-        if (files_[i].creator_pid == pid) {
-            paths.push_back(files_[i].path);
+    for (const auto& [path, file] : files_) {
+        if (file.creator_pid != pid) {
+            continue;
         }
+        if (brought_only && file.from_move) {
+            continue;
+        }
+        paths.push_back(path);
     }
+    std::ranges::sort(paths);
     return paths;
 }
 
@@ -336,26 +281,24 @@ const FileRecord* EntityModel::FindSpawnSource(const std::string& pid) const {
     // в командной строке дважды за прогон, и интересен последний, кто его
     // записал.
     const FileRecord* best = nullptr;
-    for (std::size_t i = 0; i < files_.size(); ++i) {
-        const FileRecord& file = files_[i];
-        if (file.path.empty() || file.path.size() > process->cmdline.size()) {
-            // Путь длиннее командной строки подстрокой в ней быть не может.
-            // Проверка на одно сравнение вместо поиска подстроки.
+    for (const auto& [path, file] : files_) {
+        if (file.path.empty()) {
             continue;
         }
-        // Слишком давно — не сброс. И заодно самая дешёвая из проверок,
-        // поэтому стоит раньше поиска подстроки.
-        if (process->start.ms < file.last_write.ms ||
-            process->start.ms - file.last_write.ms > kSpawnSourceWindowMs) {
+        if (process->start.ms < file.last_write.ms || process->start.ms - file.last_write.ms > kSpawnSourceWindowMs) {
             continue;
         }
-        // Без учёта регистра: в командной строке путь пишут как придётся,
-        // а файловая система Windows регистр не различает.
         if (!PathMentioned(process->cmdline, file.path)) {
             continue;
         }
-        if (best == nullptr || best->last_write <= file.last_write) {
+        if (best == nullptr) {
             best = &file;
+        } else if (best->last_write < file.last_write) {
+            best = &file;
+        } else if (best->last_write == file.last_write) {
+            if (file.path < best->path) {
+                best = &file;
+            }
         }
     }
     return best;

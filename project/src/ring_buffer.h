@@ -30,7 +30,8 @@
 
 #include <array>
 #include <cstddef>
-
+#include <iterator>
+#include <utility>
 namespace nano_edr {
 template <typename T, std::size_t N>
 class RingBuffer {
@@ -42,6 +43,11 @@ class RingBuffer {
     // намеренно.
     class Iterator {
      public:
+        using iterator_category = std::forward_iterator_tag;
+        using value_type = T;
+        using difference_type = std::ptrdiff_t;
+        using pointer = const T*;
+        using reference = const T&;
         Iterator() = default;
         Iterator(const RingBuffer* buffer, std::size_t index)
             : buffer_(buffer), index_(index) {}
@@ -52,27 +58,39 @@ class RingBuffer {
             ++index_;
             return *this;
         }
-        bool operator!=(const Iterator& other) const {
-            return index_ != other.index_;
+        Iterator operator++(int) {
+            Iterator tmp = *this;
+            ++index_;
+            return tmp;
         }
-
+        bool operator==(const Iterator& other) const {
+            return index_ == other.index_ && buffer_ == other.buffer_;
+        }
+        bool operator!=(const Iterator& other) const {
+            return !(*this == other);
+        }
      private:
         const RingBuffer* buffer_ = nullptr;
         std::size_t index_ = 0;
     };
-
-    // Дописывает элемент. Если буфер полон, самый старый затирается — окно,
-    // а не архив.
     void PushBack(const T& value) {
         if (size_ < N) {
             data_[(head_ + size_) % N] = value;
-            size_++;
+            ++size_;
         } else {
             data_[head_] = value;
             head_ = (head_ + 1) % N;
         }
     }
-
+    void PushBack(T&& value) {
+        if (size_ < N) {
+            data_[(head_ + size_) % N] = std::move(value);
+            ++size_;
+        } else {
+            data_[head_] = std::move(value);
+            head_ = (head_ + 1) % N;
+        }
+    }
     void Clear() {
         head_ = 0;
         size_ = 0;
