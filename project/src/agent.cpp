@@ -67,7 +67,6 @@ void Agent::HandleEvent(const Event& event) {
     engine_.ProcessEvent(event, &fired);
     detections_ += fired.size();
     window_.PushBack(WindowEntry{event.ts(), event.type(), event.pid()});
-    window_.PushBack(WindowEntry{event.ts(), event.type(), event.pid()});
 }
 void Agent::OnSkipped() { ++skipped_; }
 void Agent::OnBroken() {
