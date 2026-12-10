@@ -18,13 +18,11 @@ class FileSource : public IEventSource {
 
 class OsSource : public IEventSource {
  public:
-    explicit OsSource(std::string scenario_path);
+    explicit OsSource(OsHandle handle);
     void Run(IEventHandler* handler) override;
-    OsHandle* os() override { return handle_.get(); }
-
+    OsHandle* os() override { return &handle_; }
  private:
-    std::string scenario_path_;
-    std::unique_ptr<OsHandle> handle_;
+    OsHandle handle_;
 };
 }  // namespace nano_edr
 #endif

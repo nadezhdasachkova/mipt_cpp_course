@@ -70,7 +70,12 @@ int main(int argc, char** argv) {
         if (opts.use_file) {
             source = std::make_unique<FileSource>(opts.path);
         } else {
-            source = std::make_unique<OsSource>(opts.path);
+            auto os_result = OsHandle::Open(opts.path);
+            if (!os_result) {
+                std::print(stderr, "прогон оборван: {}\n", os_result.error().Message());
+                return 1;
+            }
+            source = std::make_unique<OsSource>(std::move(*os_result));
         }
 
         Agent agent(opts.quiet, dedup_period_ms);

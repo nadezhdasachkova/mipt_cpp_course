@@ -37,7 +37,7 @@ void FileSource::Run(IEventHandler* handler) {
         }
     }
 }
-OsSource::OsSource(std::string scenario_path) : scenario_path_(std::move(scenario_path)), handle_(std::make_unique<OsHandle>(scenario_path_)) {}
+OsSource::OsSource(OsHandle handle) : handle_(std::move(handle)) {}
 static void Trampoline(const os_event* ev, void* ctx) noexcept {
     auto* handler = static_cast<IEventHandler*>(ctx);
     try {
@@ -61,14 +61,26 @@ void OsSource::Run(IEventHandler* handler) {
     if (!handler) {
         throw std::invalid_argument("handler is null");
     }
-    handle_->Subscribe(Trampoline, handler);
-    handle_->Start();
-    os_status status;
-    while ((status = handle_->Wait(100)) == OS_TIMEOUT) {
-        handler->OnTick();
+    auto sub = handle_.Subscribe(Trampoline, handler);
+    if (!sub) {
+        throw std::runtime_error(sub.error().Message());
     }
-    if (status != OS_OK && status != OS_STOPPED) {
-        throw std::runtime_error(std::string("os: ") + os_status_str(status));
+
+    auto start = handle_.Start();
+    if (!start) {
+        throw std::runtime_error(start.error().Message());
+    }
+
+    while (true) {
+        auto wait = handle_.Wait(100);
+        if (!wait) {
+            throw std::runtime_error(wait.error().Message());
+        }
+        if (*wait == WaitOutcome::kTimeout) {
+            handler->OnTick();
+        } else if (*wait == WaitOutcome::kFinished) {
+            break;
+        }
     }
 }
 }  // namespace nano_edr
